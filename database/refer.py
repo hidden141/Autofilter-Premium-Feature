@@ -33,7 +33,19 @@ class UserTracker:
 
     def get_refer_points(self, user_id: int):
         user = self.refer_collection.find_one({'user_id': user_id})
-        return user.get('points') if user else 0
+        return (user.get('points') or 0) if user else 0
+
+    def add_invite(self, user_id: int):
+        """One more successful invite for `user_id` (used for the daily-limit bonus)."""
+        self.refer_collection.update_one(
+            {'user_id': user_id},
+            {'$inc': {'invites': 1}},
+            upsert=True
+        )
+
+    def get_invites(self, user_id: int):
+        user = self.refer_collection.find_one({'user_id': user_id})
+        return (user.get('invites') or 0) if user else 0
 
 
 referdb = UserTracker()
