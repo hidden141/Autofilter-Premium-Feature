@@ -9,7 +9,7 @@ import string
 import pytz
 from .pmfilter import auto_filter 
 from Script import script
-from datetime import datetime
+from datetime import datetime, timedelta
 from database.refer import referdb
 from database.config_db import mdb
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyKeyboardMarkup
@@ -153,7 +153,8 @@ async def start(client, message):
             await client.send_message(LOG_CHANNEL, script.LOG_TEXT_G.format(message.chat.title, message.chat.id, total, "Unknown"))       
             await db.add_chat(message.chat.id, message.chat.title)
         return 
-    if not await db.is_user_exist(message.from_user.id):
+    is_new_user = not await db.is_user_exist(message.from_user.id)
+    if is_new_user:
         await db.add_user(message.from_user.id, message.from_user.first_name)
         await client.send_message(LOG_CHANNEL, script.LOG_TEXT_P.format(message.from_user.id, message.from_user.mention))
     if len(message.command) != 2:
@@ -225,7 +226,7 @@ async def start(client, message):
     if message.command[1].startswith("reff_"):
         try:
             user_id = int(message.command[1].split("_")[1])
-        except ValueError:
+        except (ValueError, IndexError):
             await message.reply_text("Invalid refer!")
             return
         if user_id == message.from_user.id:
@@ -234,36 +235,51 @@ async def start(client, message):
         if referdb.is_user_in_list(message.from_user.id):
             await message.reply_text("Yᴏᴜ ʜᴀᴠᴇ ʙᴇᴇɴ ᴀʟʀᴇᴀᴅʏ ɪɴᴠɪᴛᴇᴅ ❗")
             return
-        if await db.is_user_exist(message.from_user.id): 
+        # only brand-new users count (user is saved to the DB above, so use the flag computed before saving)
+        if not is_new_user:
             await message.reply_text("‼️ Yᴏᴜ Hᴀᴠᴇ Bᴇᴇɴ Aʟʀᴇᴀᴅʏ Iɴᴠɪᴛᴇᴅ ᴏʀ Jᴏɪɴᴇᴅ")
-            return 
+            return
         try:
             uss = await client.get_users(user_id)
         except Exception:
-            return 	    
+            return
         referdb.add_user(message.from_user.id)
+        referdb.add_invite(user_id)
         fromuse = referdb.get_refer_points(user_id) + 10
-        if fromuse == 100:
-            referdb.add_refer_points(user_id, 0) 
-            await message.reply_text(f"🎉 𝗖𝗼𝗻𝗴𝗿𝗮𝘁𝘂𝗹𝗮𝘁𝗶𝗼𝗻𝘀! 𝗬𝗼𝘂 𝘄𝗼𝗻 𝟭𝟬 𝗥𝗲𝗳𝗲𝗿𝗿𝗮𝗹 𝗽𝗼𝗶𝗻𝘁 𝗯𝗲𝗰𝗮𝘂𝘀𝗲 𝗬𝗼𝘂 𝗵𝗮𝘃𝗲 𝗯𝗲𝗲𝗻 𝗦𝘂𝗰𝗰𝗲𝘀𝘀𝗳𝘂𝗹𝗹𝘆 𝗜𝗻𝘃𝗶𝘁𝗲𝗱 ☞ {uss.mention}!")		    
-            await message.reply_text(user_id, f"You have been successfully invited by {message.from_user.mention}!") 	
+        bonus_txt = (f"\n🎁 <b>+{REFER_BONUS_FILES} ꜰɪʟᴇꜱ/ᴅᴀʏ</b> ᴀᴅᴅᴇᴅ ᴛᴏ ʏᴏᴜʀ ᴅᴀɪʟʏ ʟɪᴍɪᴛ!"
+                     if FREE_DAILY_LIMIT > 0 and REFER_BONUS_FILES > 0 else "")
+        await message.reply_text(f"You have been successfully invited by {uss.mention}!")
+        if fromuse >= 100:
+            referdb.add_refer_points(user_id, 0)
             seconds = 2592000
-            if seconds > 0:
-                expiry_time = datetime.datetime.now() + datetime.timedelta(seconds=seconds)
-                user_data = {"id": user_id, "expiry_time": expiry_time}  # Using "id" instead of "user_id"  
-                await db.update_user(user_data)  # Use the update_user method to update or insert user data		    
+            expiry_time = datetime.now() + timedelta(seconds=seconds)
+            await db.update_user({"id": user_id, "expiry_time": expiry_time})
+            try:
                 await client.send_message(
-                chat_id=user_id,
-                text=f"<b>Hᴇʏ {uss.mention}\n\nYᴏᴜ ɢᴏᴛ 1 ᴍᴏɴᴛʜ ᴘʀᴇᴍɪᴜᴍ sᴜʙsᴄʀɪᴘᴛɪᴏɴ ʙʏ ɪɴᴠɪᴛɪɴɢ 10 ᴜsᴇʀs ❗", disable_web_page_preview=True              
+                    chat_id=user_id,
+                    text=f"<b>Hᴇʏ {uss.mention}\n\nYᴏᴜ ɢᴏᴛ 1 ᴍᴏɴᴛʜ ᴘʀᴇᴍɪᴜᴍ sᴜʙsᴄʀɪᴘᴛɪᴏɴ ʙʏ ɪɴᴠɪᴛɪɴɢ 10 ᴜsᴇʀs ❗</b>{bonus_txt}",
+                    disable_web_page_preview=True,
+                    parse_mode=enums.ParseMode.HTML
                 )
+            except Exception as e:
+                logger.warning(f"refer premium notify failed: {e}")
             for admin in ADMINS:
-                await client.send_message(chat_id=admin, text=f"Sᴜᴄᴄᴇss ғᴜʟʟʏ ᴛᴀsᴋ ᴄᴏᴍᴘʟᴇᴛᴇᴅ ʙʏ ᴛʜɪs ᴜsᴇʀ:\n\nuser Nᴀᴍᴇ: {uss.mention}\n\nUsᴇʀ ɪᴅ: {uss.id}!")	
+                try:
+                    await client.send_message(chat_id=admin, text=f"Sᴜᴄᴄᴇss ғᴜʟʟʏ ᴛᴀsᴋ ᴄᴏᴍᴘʟᴇᴛᴇᴅ ʙʏ ᴛʜɪs ᴜsᴇʀ:\n\nuser Nᴀᴍᴇ: {uss.mention}\n\nUsᴇʀ ɪᴅ: {uss.id}!")
+                except Exception:
+                    pass
         else:
             referdb.add_refer_points(user_id, fromuse)
-            await message.reply_text(f"You have been successfully invited by {uss.mention}!")
-            await client.send_message(user_id, f"𝗖𝗼𝗻𝗴𝗿𝗮𝘁𝘂𝗹𝗮𝘁𝗶𝗼𝗻𝘀! 𝗬𝗼𝘂 𝘄𝗼𝗻 𝟭𝟬 𝗥𝗲𝗳𝗲𝗿𝗿𝗮𝗹 𝗽𝗼𝗶𝗻𝘁 𝗯𝗲𝗰𝗮𝘂𝘀𝗲 𝗬𝗼𝘂 𝗵𝗮𝘃𝗲 𝗯𝗲𝗲𝗻 𝗦𝘂𝗰𝗰𝗲𝘀𝘀𝗳𝘂𝗹𝗹𝘆 𝗜𝗻𝘃𝗶𝘁𝗲𝗱 ☞{message.from_user.mention}!")
+            try:
+                await client.send_message(
+                    user_id,
+                    f"<b>𝗖𝗼𝗻𝗴𝗿𝗮𝘁𝘂𝗹𝗮𝘁𝗶𝗼𝗻𝘀! 𝗬𝗼𝘂 𝘄𝗼𝗻 𝟭𝟬 𝗥𝗲𝗳𝗲𝗿𝗿𝗮𝗹 𝗽𝗼𝗶𝗻𝘁 𝗯𝗲𝗰𝗮𝘂𝘀𝗲 𝗬𝗼𝘂 𝗵𝗮𝘃𝗲 𝗯𝗲𝗲𝗻 𝗦𝘂𝗰𝗰𝗲𝘀𝘀𝗳𝘂𝗹𝗹𝘆 𝗜𝗻𝘃𝗶𝘁𝗲𝗱 ☞{message.from_user.mention}!</b>{bonus_txt}",
+                    parse_mode=enums.ParseMode.HTML
+                )
+            except Exception as e:
+                logger.warning(f"refer notify failed: {e}")
         return
-        
+
     if len(message.command) == 2 and message.command[1] in ["premium"]:
         buttons = [[
                     InlineKeyboardButton('📲 ꜱᴇɴᴅ ᴘᴀʏᴍᴇɴᴛ ꜱᴄʀᴇᴇɴꜱʜᴏᴛ', url=OWNER_LNK)
@@ -411,17 +427,27 @@ async def start(client, message):
             return
 
     # Daily file limit (non-premium only; Premium = unlimited)
+    # Every invited friend adds REFER_BONUS_FILES files/day to the free limit.
     if not is_premium and FREE_DAILY_LIMIT > 0:
+        invites = referdb.get_invites(message.from_user.id)
+        eff_limit = FREE_DAILY_LIMIT + invites * max(REFER_BONUS_FILES, 0)
         need = len(temp.GETALL.get(file_id) or []) or 1 if data.startswith("allfiles") else 1
-        allowed, used = await db.consume_daily_files(message.from_user.id, FREE_DAILY_LIMIT, need)
+        allowed, used = await db.consume_daily_files(message.from_user.id, eff_limit, need)
         if not allowed:
-            left = max(FREE_DAILY_LIMIT - used, 0)
+            left = max(eff_limit - used, 0)
+            lim_btn = []
+            if REFER_BONUS_FILES > 0:
+                lim_btn.append([InlineKeyboardButton(f"👥 ɪɴᴠɪᴛᴇ ᴛᴏ ᴇxᴛᴇɴᴅ ʟɪᴍɪᴛ (+{REFER_BONUS_FILES} ꜰɪʟᴇꜱ/ɪɴᴠɪᴛᴇ)", callback_data="reffff")])
+            lim_btn.append([InlineKeyboardButton("🚀 Buy Premium 🚀", callback_data="premium_info")])
+            bonus_line = (f"👥 ɪɴᴠɪᴛᴇ ꜰʀɪᴇɴᴅꜱ: <b>+{REFER_BONUS_FILES}</b> ꜰɪʟᴇꜱ/ᴅᴀʏ ᴘᴇʀ ɪɴᴠɪᴛᴇ (ʏᴏᴜʀ ɪɴᴠɪᴛᴇꜱ: <b>{invites}</b>)\n"
+                          if REFER_BONUS_FILES > 0 else "")
             lim_msg = await m.reply_text(
                 f"<b>🚫 ᴅᴀɪʟʏ ʟɪᴍɪᴛ ʀᴇᴀᴄʜᴇᴅ</b>\n\n"
-                f"ꜰʀᴇᴇ ᴜꜱᴇʀꜱ ᴄᴀɴ ɢᴇᴛ <b>{FREE_DAILY_LIMIT}</b> ꜰɪʟᴇꜱ ᴘᴇʀ ᴅᴀʏ (ʟᴇꜰᴛ ᴛᴏᴅᴀʏ: <b>{left}</b>).\n"
+                f"ꜰʀᴇᴇ ᴜꜱᴇʀꜱ ᴄᴀɴ ɢᴇᴛ <b>{eff_limit}</b> ꜰɪʟᴇꜱ ᴘᴇʀ ᴅᴀʏ (ʟᴇꜰᴛ ᴛᴏᴅᴀʏ: <b>{left}</b>).\n"
                 f"ʟɪᴍɪᴛ ʀᴇꜱᴇᴛꜱ ᴀᴛ 12 AM IST.\n\n"
+                f"{bonus_line}"
                 f"👑 <b>ᴘʀᴇᴍɪᴜᴍ = ᴜɴʟɪᴍɪᴛᴇᴅ ꜰɪʟᴇꜱ ᴅᴀɪʟʏ.</b> ᴄʜᴇᴄᴋ /plan",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🚀 Buy Premium 🚀", callback_data="premium_info")]]),
+                reply_markup=InlineKeyboardMarkup(lim_btn),
                 parse_mode=enums.ParseMode.HTML
             )
             asyncio.create_task(_delete_later(lim_msg, 120))
