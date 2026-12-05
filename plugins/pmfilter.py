@@ -1416,7 +1416,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
 
     elif DreamxData.startswith("generate_stream_link"):
         _, file_id = DreamxData.split(":")
-        if STREAM_MODE and PREMIUM_STREAM_MODE and query.from_user.id not in ADMINS and not await db.has_premium_access(query.from_user.id):
+        if query.from_user.id not in ADMINS and not await db.has_premium_access(query.from_user.id):
             return await query.answer("🔒 Stream / Fast Download is for Premium users only. Check /plan", show_alert=True)
         try:
             user_id = query.from_user.id
