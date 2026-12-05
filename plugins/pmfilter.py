@@ -159,7 +159,7 @@ async def refercall(bot, query):
     except Exception as e:    
         pass
     await query.message.edit_text(
-        text=f'Hay Your refer link:\n\nhttps://t.me/{bot.me.username}?start=reff_{query.from_user.id}\n\nShare this link with your friends, Each time they join,  you will get 10 refferal points and after 100 points you will get 1 month premium subscription.',
+        text=f'Hay Your refer link:\n\nhttps://t.me/{bot.me.username}?start=reff_{query.from_user.id}\n\nShare this link with your friends, Each time they join,  you will get 10 refferal points and after 100 points you will get 1 month premium subscription.' + (f'\n\n🎁 Free users: every friend who joins = +{REFER_BONUS_FILES} files/day on your daily limit (Your invites: {referdb.get_invites(query.from_user.id)}).' if FREE_DAILY_LIMIT > 0 and REFER_BONUS_FILES > 0 else ''),
         reply_markup=reply_markup,
         parse_mode=enums.ParseMode.HTML
     )
