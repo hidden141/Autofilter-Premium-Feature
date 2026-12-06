@@ -21,6 +21,7 @@ class Database:
         self.movie_updates = self.db.movie_updates
         self.connection = self.db.connections
         self.daily = self.db.daily_files
+        self.autodel = self.db.autodelete
 
     async def add_name(self, filename):
         if await self.movie_updates.find_one({'_id': filename}):
@@ -450,8 +451,29 @@ class Database:
 
     async def update_movie_update_status(self, bot_id, enable):
         await self.update_bot_setting(bot_id, 'MOVIE_UPDATE_NOTIFICATION', enable)
-     
+
+    # ---------- persistent auto-delete of delivered files ----------
+    async def add_autodelete(self, chat_id, msg_ids, delay, notice_id=None, notice_text=None):
+        if not isinstance(msg_ids, (list, tuple)):
+            msg_ids = [msg_ids]
+        await self.autodel.insert_one({
+            'chat_id': chat_id,
+            'ids': list(msg_ids),
+            'at': datetime.datetime.utcnow() + datetime.timedelta(seconds=int(delay)),
+            'notice_id': notice_id,
+            'notice_text': notice_text,
+        })
+
+    async def pop_due_autodeletes(self, limit=50):
+        """Atomically fetch-and-remove entries whose time is up (safe even if two instances run)."""
+        due = []
+        now = datetime.datetime.utcnow()
+        for _ in range(limit):
+            doc = await self.autodel.find_one_and_delete({'at': {'$lte': now}})
+            if not doc:
+                break
+            due.append(doc)
+        return due
+
 db = Database(DATABASE_URI, DATABASE_NAME)    
 db2 = Database(DATABASE_URI2, DATABASE_NAME)
-
-
