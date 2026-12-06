@@ -43,6 +43,33 @@ async def check_expired_premium(client):
             await sleep(0.5)
         await sleep(5)
 
+async def autodelete_worker(client):
+    """Deletes the files we delivered once their time is up. The schedule lives in MongoDB, so a restart /
+    Render free-tier sleep no longer leaves videos in the user's chat forever."""
+    try:
+        await db.autodel.create_index("at")
+    except Exception as e:
+        logging.warning(f"autodelete index: {e}")
+    while True:
+        try:
+            due = await db.pop_due_autodeletes()
+        except Exception as e:
+            logging.error(f"autodelete_worker DB error: {e}")
+            await sleep(15)
+            continue
+        for item in due:
+            try:
+                await client.delete_messages(item["chat_id"], item["ids"])
+            except Exception as e:
+                logging.info(f"autodelete: could not delete {item['ids']} in {item['chat_id']}: {e}")
+            if item.get("notice_id") and item.get("notice_text"):
+                try:
+                    await client.edit_message_text(item["chat_id"], item["notice_id"], item["notice_text"])
+                except Exception:
+                    pass
+            await sleep(0.3)
+        await sleep(10)
+
 async def keep_alive():
     """Keep bot alive by sending periodic pings."""
     async with aiohttp.ClientSession() as session:

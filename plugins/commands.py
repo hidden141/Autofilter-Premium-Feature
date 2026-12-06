@@ -46,7 +46,10 @@ async def start(client, message):
         try:
             await message.react(emoji=random.choice(REACTIONS), big=True)
         except Exception:
-            await message.react(emoji="⚡️", big=True)
+            try:
+                await message.react(emoji="⚡️", big=True)
+            except Exception:
+                pass
     m = message
     # Send All is premium-protected (also blocks hand-made deep links)
     if (SENDALL_PREMIUM_ONLY and len(m.command) == 2
@@ -150,13 +153,13 @@ async def start(client, message):
         await asyncio.sleep(2) 
         if not await db.get_chat(message.chat.id):
             total=await client.get_chat_members_count(message.chat.id)
-            await client.send_message(LOG_CHANNEL, script.LOG_TEXT_G.format(message.chat.title, message.chat.id, total, "Unknown"))       
+            await _safe_log(client, script.LOG_TEXT_G.format(message.chat.title, message.chat.id, total, "Unknown"))
             await db.add_chat(message.chat.id, message.chat.title)
         return 
     is_new_user = not await db.is_user_exist(message.from_user.id)
     if is_new_user:
         await db.add_user(message.from_user.id, message.from_user.first_name)
-        await client.send_message(LOG_CHANNEL, script.LOG_TEXT_P.format(message.from_user.id, message.from_user.mention))
+        await _safe_log(client, script.LOG_TEXT_P.format(message.from_user.id, message.from_user.mention))
     if len(message.command) != 2:
         buttons = [[
                     InlineKeyboardButton(' ⌣🍒ᴄʜᴀɴɴᴇʟs ', callback_data='channel'),
@@ -232,7 +235,7 @@ async def start(client, message):
         if user_id == message.from_user.id:
             await message.reply_text("Hᴇʏ Dᴜᴅᴇ, Yᴏᴜ Cᴀɴ'ᴛ Rᴇғᴇʀ Yᴏᴜʀsᴇʟғ 🤣!\n\nsʜᴀʀᴇ ʟɪɴᴋ ʏᴏᴜʀ ғʀɪᴇɴᴅ ᴀɴᴅ ɢᴇᴛ 10 ʀᴇғᴇʀʀᴀʟ ᴘᴏɪɴᴛ ɪғ ʏᴏᴜ ᴀʀᴇ ᴄᴏʟʟᴇᴄᴛɪɴɢ 100 ʀᴇғᴇʀʀᴀʟ ᴘᴏɪɴᴛs ᴛʜᴇɴ ʏᴏᴜ ᴄᴀɴ ɢᴇᴛ 1 ᴍᴏɴᴛʜ ғʀᴇᴇ ᴘʀᴇᴍɪᴜᴍ ᴍᴇᴍʙᴇʀsʜɪᴘ.")
             return
-        if referdb.is_user_in_list(message.from_user.id):
+        if await referdb.is_user_in_list(message.from_user.id):
             await message.reply_text("Yᴏᴜ ʜᴀᴠᴇ ʙᴇᴇɴ ᴀʟʀᴇᴀᴅʏ ɪɴᴠɪᴛᴇᴅ ❗")
             return
         # only brand-new users count (user is saved to the DB above, so use the flag computed before saving)
@@ -243,17 +246,15 @@ async def start(client, message):
             uss = await client.get_users(user_id)
         except Exception:
             return
-        referdb.add_user(message.from_user.id)
-        referdb.add_invite(user_id)
-        fromuse = referdb.get_refer_points(user_id) + 10
+        await referdb.add_user(message.from_user.id)
+        await referdb.add_invite(user_id)
+        fromuse = await referdb.get_refer_points(user_id) + 10
         bonus_txt = (f"\n🎁 <b>+{REFER_BONUS_FILES} ꜰɪʟᴇꜱ/ᴅᴀʏ</b> ᴀᴅᴅᴇᴅ ᴛᴏ ʏᴏᴜʀ ᴅᴀɪʟʏ ʟɪᴍɪᴛ!"
                      if FREE_DAILY_LIMIT > 0 and REFER_BONUS_FILES > 0 else "")
         await message.reply_text(f"You have been successfully invited by {uss.mention}!")
         if fromuse >= 100:
-            referdb.add_refer_points(user_id, 0)
-            seconds = 2592000
-            expiry_time = datetime.now() + timedelta(seconds=seconds)
-            await db.update_user({"id": user_id, "expiry_time": expiry_time})
+            await referdb.add_refer_points(user_id, 0)
+            await db.extend_premium(user_id, 2592000)   # add to existing premium instead of overwriting it
             try:
                 await client.send_message(
                     chat_id=user_id,
@@ -269,7 +270,7 @@ async def start(client, message):
                 except Exception:
                     pass
         else:
-            referdb.add_refer_points(user_id, fromuse)
+            await referdb.add_refer_points(user_id, fromuse)
             try:
                 await client.send_message(
                     user_id,
@@ -429,7 +430,7 @@ async def start(client, message):
     # Daily file limit (non-premium only; Premium = unlimited)
     # Every invited friend adds REFER_BONUS_FILES files/day to the free limit.
     if not is_premium and FREE_DAILY_LIMIT > 0:
-        invites = referdb.get_invites(message.from_user.id)
+        invites = await referdb.get_invites(message.from_user.id)
         eff_limit = FREE_DAILY_LIMIT + invites * max(REFER_BONUS_FILES, 0)
         need = len(temp.GETALL.get(file_id) or []) or 1 if data.startswith("allfiles") else 1
         allowed, used = await db.consume_daily_files(message.from_user.id, eff_limit, need)
@@ -465,6 +466,8 @@ async def start(client, message):
             for file in files:
                 file_id = file.file_id
                 files_ = await get_file_details(file_id)
+                if not files_:
+                    continue
                 files1 = files_[0]
                 title = clean_filename(files1.file_name)
                 size = get_size(files1.file_size)
@@ -490,10 +493,7 @@ async def start(client, message):
                 )
                 filesarr.append(msg)
             k = await client.send_message(chat_id=message.from_user.id, text=script.DEL_MSG.format(get_time(DELETE_TIME)), parse_mode=enums.ParseMode.HTML)
-            await asyncio.sleep(DELETE_TIME)
-            for x in filesarr:
-                await x.delete()
-            await k.edit_text("<b>ʏᴏᴜʀ ᴀʟʟ ᴠɪᴅᴇᴏꜱ/ꜰɪʟᴇꜱ ᴀʀᴇ ᴅᴇʟᴇᴛᴇᴅ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟʟʏ !\nᴋɪɴᴅʟʏ ꜱᴇᴀʀᴄʜ ᴀɢᴀɪɴ</b>")
+            await _schedule_file_delete(client, message.from_user.id, [x.id for x in filesarr], k, "<b>ʏᴏᴜʀ ᴀʟʟ ᴠɪᴅᴇᴏꜱ/ꜰɪʟᴇꜱ ᴀʀᴇ ᴅᴇʟᴇᴛᴇᴅ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟʟʏ !\nᴋɪɴᴅʟʏ ꜱᴇᴀʀᴄʜ ᴀɢᴀɪɴ</b>")
             return
         except Exception as e:
             logger.exception(e)
@@ -502,7 +502,10 @@ async def start(client, message):
     user = message.from_user.id
     settings = await get_settings(int(grp_id))
     if not files_:
-        pre, file_id = ((base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))).decode("ascii")).split("_", 1)
+        try:
+            pre, file_id = ((base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))).decode("ascii")).split("_", 1)
+        except Exception:      # garbage / expired deep link: answer instead of failing silently
+            return await message.reply('ɴᴏ ꜱᴜᴄʜ ꜰɪʟᴇ ᴇxɪꜱᴛꜱ !')
         try:
             btn = _file_buttons(file_id, is_premium, message.from_user.id)
             msg = await client.send_cached_media(
@@ -530,9 +533,7 @@ async def start(client, message):
             k = await msg.reply(script.DEL_MSG.format(get_time(DELETE_TIME)),
                 quote=True, parse_mode=enums.ParseMode.HTML
             )
-            await asyncio.sleep(DELETE_TIME)
-            await msg.delete()
-            await k.edit_text("<b>ʏᴏᴜʀ ᴠɪᴅᴇᴏ / ꜰɪʟᴇ ɪꜱ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟʟʏ ᴅᴇʟᴇᴛᴇᴅ !!</b>")
+            await _schedule_file_delete(client, message.from_user.id, [msg.id], k, "<b>ʏᴏᴜʀ ᴠɪᴅᴇᴏ / ꜰɪʟᴇ ɪꜱ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟʟʏ ᴅᴇʟᴇᴛᴇᴅ !!</b>")
             return
         except Exception as e:
             logger.exception(e)
@@ -566,9 +567,7 @@ async def start(client, message):
     k = await msg.reply(script.DEL_MSG.format(get_time(DELETE_TIME)),
         quote=True, parse_mode=enums.ParseMode.HTML
     )     
-    await asyncio.sleep(DELETE_TIME)
-    await msg.delete()
-    await k.edit_text("<b>ʏᴏᴜʀ ᴠɪᴅᴇᴏ / ꜰɪʟᴇ ɪꜱ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟʟʏ ᴅᴇʟᴇᴛᴇᴅ !!</b>")
+    await _schedule_file_delete(client, message.from_user.id, [msg.id], k, "<b>ʏᴏᴜʀ ᴠɪᴅᴇᴏ / ꜰɪʟᴇ ɪꜱ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟʟʏ ᴅᴇʟᴇᴛᴇᴅ !!</b>")
     return
 
 @Client.on_message(filters.command('logs') & filters.user(ADMINS))
@@ -881,11 +880,7 @@ async def send_msg(bot, message):
         success = False
         try:
             user = await bot.get_users(target_id)
-            users = await db.get_all_users()
-            async for usr in users:
-                out += f"{usr['id']}"
-                out += '\n'
-            if str(user.id) in str(out):
+            if await db.is_user_exist(user.id):
                 await message.reply_to_message.copy(int(user.id))
                 success = True
             else:
@@ -930,6 +925,46 @@ async def deletemultiplefiles(bot, message):
         parse_mode=enums.ParseMode.HTML
     )
 
+
+
+async def _safe_log(client, text):
+    """A wrong LOG_CHANNEL used to make /start crash for every new user."""
+    try:
+        await client.send_message(LOG_CHANNEL, text)
+    except Exception as e:
+        logger.warning(f"LOG_CHANNEL send failed (check LOG_CHANNEL id and that the bot is admin): {e}")
+
+
+async def _group_invite(client, chat_id):
+    """Read the group's invite link WITHOUT export_chat_invite_link (that call revokes the old link each time)."""
+    try:
+        return (await client.get_chat(chat_id)).invite_link or "N/A"
+    except Exception:
+        return "N/A"
+
+
+async def _schedule_file_delete(client, chat_id, msg_ids, notice, final_text):
+    """Delete delivered files after DELETE_TIME. The timer is stored in MongoDB, so restarts / Render sleep
+    cannot leave the videos in the chat (privacy)."""
+    try:
+        await db.add_autodelete(chat_id, msg_ids, DELETE_TIME, getattr(notice, "id", None), final_text)
+        return
+    except Exception as e:
+        logger.warning(f"persistent auto-delete failed, using in-memory timer: {e}")
+
+    async def _later():
+        await asyncio.sleep(DELETE_TIME)
+        for mid in msg_ids:
+            try:
+                await client.delete_messages(chat_id, mid)
+            except Exception:
+                pass
+        if notice:
+            try:
+                await notice.edit_text(final_text)
+            except Exception:
+                pass
+    asyncio.create_task(_later())
 
 
 async def _delete_later(msg, seconds):
@@ -1138,6 +1173,8 @@ async def del_msg(client, message):
 
 @Client.on_callback_query(filters.regex('^confirm_del_'))
 async def confirmation_handler(client, callback_query):
+    if callback_query.from_user.id not in ADMINS:
+        return await callback_query.answer("Admins only", show_alert=True)
     action = callback_query.data.split("_")[-1]
     if action == "yes":
         await db.delete_all_msg()
@@ -1150,7 +1187,7 @@ async def confirmation_handler(client, callback_query):
 async def save_caption(client, message):
     grp_id = message.chat.id
     title = message.chat.title
-    invite_link = await client.export_chat_invite_link(grp_id)
+    invite_link = await _group_invite(client, grp_id)
     if not await is_check_admin(client, grp_id, message.from_user.id):
         return await message.reply_text(script.NT_ADMIN_ALRT_TXT)
     chat_type = message.chat.type
@@ -1190,7 +1227,7 @@ async def set_tutorial(client, message: Message):
         tutorial_key = f"tutorial_{message.command[0].split('_', 2)[2]}"
 
     await save_group_settings(grp_id, tutorial_key, tutorial_link)
-    invite_link = await client.export_chat_invite_link(grp_id)
+    invite_link = await _group_invite(client, grp_id)
     await message.reply_text(
         f"<b>ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟʟʏ ᴄʜᴀɴɢᴇᴅ {tutorial_key.replace('_', ' ').title()} ꜰᴏʀ {title}</b>\n\n"
         f"ʟɪɴᴋ - {tutorial_link}",
@@ -1302,7 +1339,7 @@ async def set_time(client, message):
         return await message.reply_text("<b>ᴜsᴇ ᴛʜɪs ᴄᴏᴍᴍᴀɴᴅ ɪɴ ɢʀᴏᴜᴘ...</b>")       
     grp_id = message.chat.id
     title = message.chat.title
-    invite_link = await client.export_chat_invite_link(grp_id)
+    invite_link = await _group_invite(client, grp_id)
     if not await is_check_admin(client, grp_id, message.from_user.id):
         return await message.reply_text(script.NT_ADMIN_ALRT_TXT)
     try:
@@ -1320,7 +1357,7 @@ async def set_time_2(client, message):
         return await message.reply_text("<b>ᴜsᴇ ᴛʜɪs ᴄᴏᴍᴍᴀɴᴅ ɪɴ ɢʀᴏᴜᴘ...</b>")       
     grp_id = message.chat.id
     title = message.chat.title
-    invite_link = await client.export_chat_invite_link(grp_id)
+    invite_link = await _group_invite(client, grp_id)
     if not await is_check_admin(client, grp_id, message.from_user.id):
         return await message.reply_text(script.NT_ADMIN_ALRT_TXT)
     try:
@@ -1351,7 +1388,10 @@ async def all_settings(client, message):
     ]
     dlt = await message.reply_text(text, reply_markup=InlineKeyboardMarkup(btn), disable_web_page_preview=True)
     await asyncio.sleep(300)
-    await dlt.delete()
+    try:
+        await dlt.delete()
+    except Exception:
+        pass
 
 @Client.on_callback_query(filters.regex(r"^reset_group_(\-\d+)$"))
 async def reset_group_callback(client, callback_query):

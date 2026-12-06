@@ -122,9 +122,7 @@ async def give_premium_cmd_handler(client, message):
         time = message.command[2]+" "+message.command[3]
         seconds = await get_seconds(time)
         if seconds > 0:
-            expiry_time = datetime.datetime.now() + datetime.timedelta(seconds=seconds)
-            user_data = {"id": user_id, "expiry_time": expiry_time}  
-            await db.update_user(user_data) 
+            await db.extend_premium(user_id, seconds)   # adds to the remaining time instead of replacing it
             data = await db.get_user(user_id)
             expiry = data.get("expiry_time")   
             expiry_str_in_ist = expiry.astimezone(pytz.timezone("Asia/Kolkata")).strftime("%d-%m-%Y\n⏱️ ᴇxᴘɪʀʏ ᴛɪᴍᴇ : %I:%M:%S %p")         
@@ -158,10 +156,11 @@ async def premium_user(client, message):
     aa = await message.reply_text("<i>ꜰᴇᴛᴄʜɪɴɢ...</i>")
     new = f" ᴘʀᴇᴍɪᴜᴍ ᴜꜱᴇʀꜱ ʟɪꜱᴛ :\n\n"
     user_count = 1
-    users = await db.get_all_users()
+    # one query for active premium users (was: 1-3 DB calls + a Telegram call for EVERY user in the bot)
+    users = db.users.find({"expiry_time": {"$gt": datetime.datetime.now()}})
     async for user in users:
-        data = await db.get_user(user['id'])
-        if data and data.get("expiry_time") and await db.has_premium_access(user['id']):
+        data = user
+        if data and data.get("expiry_time"):
             expiry = data.get("expiry_time") 
             expiry_ist = expiry.astimezone(pytz.timezone("Asia/Kolkata"))
             expiry_str_in_ist = expiry.astimezone(pytz.timezone("Asia/Kolkata")).strftime("%d-%m-%Y\n⏱️ ᴇxᴘɪʀʏ ᴛɪᴍᴇ : %I:%M:%S %p")            
@@ -278,9 +277,14 @@ async def successful_premium_payment(client, message):
             time = STAR_PREMIUM_PLANS[amount]
             seconds = await get_seconds(time)
             if seconds > 0:
-                expiry_time = datetime.datetime.now() + datetime.timedelta(seconds=seconds)
-                user_data = {"id": user_id, "expiry_time": expiry_time}
-                await db.update_user(user_data)
+                charge_id = message.successful_payment.telegram_payment_charge_id
+                if not await db.record_payment(charge_id, user_id, amount, time):
+                    return      # Telegram re-delivered this payment: never grant premium twice
+                try:
+                    await db.extend_premium(user_id, seconds)   # stacks on remaining premium
+                except Exception:
+                    await db.forget_payment(charge_id)          # let the retry grant it
+                    raise
                 data = await db.get_user(user_id)
                 expiry = data.get("expiry_time")
                 expiry_str_in_ist = expiry.astimezone(pytz.timezone("Asia/Kolkata")).strftime("%d-%m-%Y | %I:%M:%S %p")    
