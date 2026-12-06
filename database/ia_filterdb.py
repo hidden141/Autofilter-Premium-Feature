@@ -138,6 +138,18 @@ async def save_file(media):
     logger.info(f"[SUCCESS] '{file_name}' saved to {target_db} DB.")
     return True, 1
 
+
+_SEARCH_CAP = 400           # max matches fetched per DB (keeps big searches fast)
+_SEARCH_CACHE_TTL = 60      # seconds
+_search_cache = {}
+
+def _norm_name(name: str) -> str:
+    """Lowercase, drop leading @channel / [tag] / www.site prefixes, turn . _ - into spaces."""
+    n = (name or "").strip().lower()
+    n = re.sub(r'^(?:[\W_]*(?:@\w+|\[[^\]]*\]|\([^)]*\)|www\.\S+))+[\W_]*', '', n)
+    n = re.sub(r'[._\-]+', ' ', n)
+    return re.sub(r'\s+', ' ', n).strip().lstrip(' ')
+
 async def get_search_results(chat_id, query, file_type=None, max_results=None, offset=0, filter=False):
     if chat_id is not None:
         settings = await get_settings(int(chat_id))
@@ -185,50 +197,51 @@ async def get_search_results(chat_id, query, file_type=None, max_results=None, o
 
     if file_type:
         filter_mongo["file_type"] = file_type
-    
-    # The rest of the function remains the same, using parallel queries.
-    if ULTRA_FAST_MODE:
-        limit = max_results + 1
-        find_tasks = [Media.find(filter_mongo).sort("$natural", -1).skip(offset).limit(limit).to_list(length=limit)]
-        if MULTIPLE_DB:
-            find_tasks.append(Media2.find(filter_mongo).sort("$natural", -1).skip(offset).limit(limit).to_list(length=limit))
-        
-        results = await asyncio.gather(*find_tasks)
-        files = results[0]
-        if MULTIPLE_DB and len(results) > 1:
-            files.extend(results[1])
-        
-        files = files[:limit]
 
-        has_next_page = len(files) > max_results
-        if has_next_page:
-            files = files[:-1]
-
-        next_offset = offset + len(files) if has_next_page else ""
-        total_results = offset + len(files) + (1 if has_next_page else 0)
+    # ---- ranked + cached search ----
+    # Rank 0: file name STARTS with the searched word(s)   (e.g. "Blast 2024 ...")
+    # Rank 1: file name contains it somewhere else
+    # Rank 2: only the caption contains it
+    # Newest-first order is kept inside each rank. The ranked list is cached briefly so
+    # next/prev page clicks are instant and don't hit MongoDB again.
+    if isinstance(query, list):
+        starts = [_norm_name(q) for q in query if q.strip()]
+        name_re = re.compile('|'.join(re.escape(q.strip()) for q in query if q.strip()), re.IGNORECASE)
     else:
-        count_tasks = [Media.count_documents(filter_mongo)]
-        find_tasks = [Media.find(filter_mongo).sort("$natural", -1).skip(offset).limit(max_results).to_list(length=max_results)]
+        starts = [_norm_name(query)]
+        name_re = regex
 
+    cache_key = (repr(query), file_type, bool(MULTIPLE_DB), bool(USE_CAPTION_FILTER))
+    now = datetime.now().timestamp()
+    cached = _search_cache.get(cache_key)
+    if cached and now - cached[0] < _SEARCH_CACHE_TTL:
+        ranked = cached[1]
+    else:
+        find_tasks = [Media.find(filter_mongo).sort("$natural", -1).limit(_SEARCH_CAP).to_list(length=_SEARCH_CAP)]
         if MULTIPLE_DB:
-            count_tasks.append(Media2.count_documents(filter_mongo))
-            find_tasks.append(Media2.find(filter_mongo).sort("$natural", -1).skip(offset).limit(max_results).to_list(length=max_results))
-        
-        count_results, find_results = await asyncio.gather(
-            asyncio.gather(*count_tasks),
-            asyncio.gather(*find_tasks)
-        )
-        
-        total_results = sum(count_results)
-        files = find_results[0]
-        if MULTIPLE_DB and len(find_results) > 1:
-            files.extend(find_results[1])
-        
-        files = files[:max_results]
-        
-        next_offset = offset + len(files)
-        if next_offset >= total_results:
-            next_offset = ""
+            find_tasks.append(Media2.find(filter_mongo).sort("$natural", -1).limit(_SEARCH_CAP).to_list(length=_SEARCH_CAP))
+        results = await asyncio.gather(*find_tasks)
+        candidates = [f for r in results for f in r]
+
+        def _rank(f):
+            name = f.file_name or ""
+            n = _norm_name(name)
+            if any(st and n.startswith(st) for st in starts):
+                return 0
+            if name_re.search(name):
+                return 1
+            return 2
+
+        ranked = sorted(candidates, key=_rank)  # stable: keeps newest-first inside each rank
+        if len(_search_cache) > 200:
+            _search_cache.clear()
+        _search_cache[cache_key] = (now, ranked)
+
+    total_results = len(ranked)
+    files = ranked[offset:offset + max_results]
+    next_offset = offset + len(files)
+    if next_offset >= total_results:
+        next_offset = ""
 
     return files, next_offset, total_results
 
