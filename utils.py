@@ -1,6 +1,8 @@
 import re
 import os
+import html
 import random
+from collections import OrderedDict
 import logging
 from info import *
 from imdb import Cinemagoer 
@@ -34,6 +36,20 @@ SMART_CLOSE = '”'
 START_CHAR = ('\'', '"', SMART_OPEN)
 
 
+class BoundedDict(OrderedDict):
+    """dict that forgets its oldest keys after `maxlen` entries (the old plain dicts grew forever -> RAM leak)."""
+    def __init__(self, maxlen=3000):
+        super().__init__()
+        self.maxlen = maxlen
+
+    def __setitem__(self, key, value):
+        if key in self:
+            self.move_to_end(key)
+        super().__setitem__(key, value)
+        while len(self) > self.maxlen:
+            self.popitem(last=False)
+
+
 class temp(object):   
     BANNED_USERS = []
     BANNED_CHATS = []
@@ -46,11 +62,11 @@ class temp(object):
     U_NAME = None
     B_NAME = None
     B_LINK = None
-    SETTINGS = {}
-    GETALL = {}
-    SHORT = {}
-    IMDB_CAP = {}
-    VERIFICATIONS = {}
+    SETTINGS = BoundedDict(5000)
+    GETALL = BoundedDict(3000)
+    SHORT = BoundedDict(5000)
+    IMDB_CAP = BoundedDict(5000)
+    VERIFICATIONS = BoundedDict(5000)
     TEMP_INVITE_LINKS = {}
 
 # ---------------------------------------------------------------------------
@@ -283,6 +299,11 @@ async def add_name_to_db(filename):
     return await db.add_name(filename) 
 
 async def _get_poster_imdb(query, bulk=False, id=False, file=None):
+    # Cinemagoer is synchronous (network): run it in a thread so the bot keeps answering other users
+    return await asyncio.to_thread(_get_poster_imdb_sync, query, bulk, id, file)
+
+
+def _get_poster_imdb_sync(query, bulk=False, id=False, file=None):
     if not id:
         query = (query.strip()).lower()
         title = query
@@ -503,6 +524,8 @@ async def save_group_settings(group_id, key, value):
     await db.update_settings(group_id, current)
 
 def clean_filename(file_name):
+    if not file_name:      # videos often have no file name
+        return ""
     prefixes = ('[', '@', 'www.')
     unwanted = {word.lower() for word in BAD_WORDS}
     
@@ -516,7 +539,7 @@ def get_size(size):
     units = ["Bytes", "KB", "MB", "GB", "TB", "PB", "EB"]
     size = float(size)
     i = 0
-    while size >= 1024.0 and i < len(units):
+    while size >= 1024.0 and i < len(units) - 1:
         i += 1
         size /= 1024.0
     return "%.2f %s" % (size, units[i])
@@ -655,9 +678,9 @@ def list_to_str(k):
         return str(k[0])
     elif MAX_LIST_ELM:
         k = k[:int(MAX_LIST_ELM)]
-        return ' '.join(f'{elem}, ' for elem in k)
+        return ', '.join(str(elem) for elem in k)
     else:
-        return ' '.join(f'{elem}, ' for elem in k)
+        return ', '.join(str(elem) for elem in k)
 
 def last_online(from_user):
     time = ""
@@ -890,6 +913,8 @@ def clean_search_text(search_raw: str) -> str:
         return ""
 
 async def get_cap(settings, remaining_seconds, files, query, total_results, search, offset=0):
+    raw_search = search
+    search = html.escape(str(search))     # user text goes into HTML captions
     try:
         if settings["imdb"]:
             IMDB_CAP = temp.IMDB_CAP.get(query.from_user.id)
@@ -907,7 +932,7 @@ async def get_cap(settings, remaining_seconds, files, query, total_results, sear
                         )
             else:
                 if settings["imdb"]:
-                    imdb = await get_posterx(search, file=(files[0]).file_name) if TMDB_ON_SEARCH else await get_poster(search, file=(files[0]).file_name)
+                    imdb = await get_posterx(raw_search, file=(files[0]).file_name) if TMDB_ON_SEARCH else await get_poster(raw_search, file=(files[0]).file_name)
                 else:
                     imdb = None
                 if imdb:
@@ -944,7 +969,8 @@ async def get_cap(settings, remaining_seconds, files, query, total_results, sear
                         plot=imdb['plot'],
                         rating=imdb['rating'],
                         url=imdb['url'],
-                        **locals()
+                        remaining_seconds=remaining_seconds,
+                        message=query,
                     )
                     
                     for idx, file in enumerate(files, start=offset+1):

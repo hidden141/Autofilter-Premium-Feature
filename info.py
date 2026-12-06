@@ -202,8 +202,16 @@ AUTH_REQ_CHANNELS = parse_channel_ids(auth_req_channels)  # request-to-join forc
 # AUTH_CHANNELS + FSUB_CHANNEL_1 + FSUB_CHANNEL_2 (duplicates / placeholder -100 ignored).
 # A channel that is already in AUTH_REQ_CHANNELS is not listed twice.
 AUTH_CHANNELS = [c for c in parse_channel_ids(auth_channels, fsub_channel_1, fsub_channel_2, allow_usernames=True) if c not in AUTH_REQ_CHANNELS]
-REQST_CHANNEL = int(reqst_channel) if reqst_channel and id_pattern.search(reqst_channel) else None
-SUPPORT_CHAT_ID = int(support_chat_id) if support_chat_id and id_pattern.search(support_chat_id) else None
+def _real_chat_id(value):
+    """'-100' / '0' / '' are placeholders = 'not configured' -> None (was: -100, which made every
+    request / callback try to talk to a chat that does not exist)."""
+    value = str(value or "").strip()
+    if value in ("", "0", "-100") or not id_pattern.search(value):
+        return None
+    return int(value)
+
+REQST_CHANNEL = _real_chat_id(reqst_channel)
+SUPPORT_CHAT_ID = _real_chat_id(support_chat_id)
 LANGUAGES = {"ᴍᴀʟᴀʏᴀʟᴀᴍ":"mal","ᴛᴀᴍɪʟ":"tam","ᴇɴɢʟɪsʜ":"eng","ʜɪɴᴅɪ":"hin","ᴛᴇʟᴜɢᴜ":"tel","ᴋᴀɴɴᴀᴅᴀ":"kan","ɢᴜᴊᴀʀᴀᴛɪ":"guj","ᴍᴀʀᴀᴛʜɪ":"mar","ᴘᴜɴᴊᴀʙɪ":"pun"}
 QUALITIES = ["360P", "480P", "720P", "1080P", "1440P", "2160P", "4K"]
 

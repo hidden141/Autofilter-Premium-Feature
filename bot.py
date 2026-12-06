@@ -15,7 +15,7 @@ from database.users_chats_db import db
 from info import *
 from utils import temp
 from Script import script
-from plugins import web_server, check_expired_premium, keep_alive
+from plugins import web_server, check_expired_premium, keep_alive, autodelete_worker
 from dreamxbotz.Bot import dreamxbotz
 from dreamxbotz.util.keepalive import ping_server
 from dreamxbotz.Bot.clients import initialize_clients
@@ -72,6 +72,7 @@ async def dreamxbotz_start():
     temp.B_LINK = me.mention
     dreamxbotz.username = '@' + me.username
     dreamxbotz.loop.create_task(check_expired_premium(dreamxbotz))
+    dreamxbotz.loop.create_task(autodelete_worker(dreamxbotz))   # restart-proof auto delete of delivered files
     logging.info(f"{me.first_name} with Pyrogram v{__version__} (Layer {layer}) started on {me.username}.")
     logging.info(LOG_STR)
     logging.info(script.LOGO)
@@ -93,7 +94,11 @@ async def dreamxbotz_start():
             logging.warning("Force-sub: no channel configured (FSUB_CHANNEL_1 / FSUB_CHANNEL_2 / AUTH_CHANNELS).")
     except Exception as e:
         logging.warning(f"Force-sub self check failed: {e}")
-    await dreamxbotz.send_message(chat_id=LOG_CHANNEL, text=script.RESTART_TXT.format(temp.B_LINK, today, time_str))
+    try:
+        await dreamxbotz.send_message(chat_id=LOG_CHANNEL, text=script.RESTART_TXT.format(temp.B_LINK, today, time_str))
+    except Exception as e:
+        # a wrong LOG_CHANNEL / bot not admin there used to crash the whole start-up
+        logging.warning(f"Could not post the restart message to LOG_CHANNEL ({LOG_CHANNEL}): {e}")
     app = web.AppRunner(await web_server())
     await app.setup()
     bind_address = "0.0.0.0"
