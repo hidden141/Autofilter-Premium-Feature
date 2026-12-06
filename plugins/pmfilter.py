@@ -1652,7 +1652,7 @@ async def cb_handler(client: Client, query: CallbackQuery):
     elif query.data == "ɢʀᴏᴜᴘ":
         buttons = [[
             InlineKeyboardButton('SEARCH GROUP 🏢', url='https://t.me/roaroicgroup'),
-            InlineKeyboardButton('DISCUSSION... 💬 ', url='https://t.me/+HwZPzMx1njs2N2Y9'),
+            InlineKeyboardButton('DISCUSSION... 💬 ', url='https://t.me/+bdgrhcUG_DM2OTA1'),
 
         ], [ 
             InlineKeyboardButton('⇋ ʙᴀᴄᴋ ⇋', callback_data='about')
