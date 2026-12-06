@@ -13,7 +13,7 @@ logging.basicConfig(level=logging.INFO)
 
 @Client.on_message(filters.command(["stickerid"]))
 async def stickerid(bot, message):   
-    if message.reply_to_message.sticker:
+    if message.reply_to_message and message.reply_to_message.sticker:
        await message.reply(f"**Sticker ID is**  \n `{message.reply_to_message.sticker.file_id}` \n \n ** Unique ID is ** \n\n`{message.reply_to_message.sticker.file_unique_id}`", quote=True)
     else: 
        await message.reply("Oops !! Not a sticker file")
@@ -22,12 +22,18 @@ CMD = ["/", "."]
 
 @Client.on_message(filters.command("alive", CMD))
 async def check_alive(_, message):
-    sticker = await message.reply_sticker("CAACAgIAAxkBAAEBVAlmCYqbLub_o5pVUOEwbqhV8kRytgACRBkAAgjh2UlSqev16oISqB4E") 
+    try:
+        sticker = await message.reply_sticker("CAACAgIAAxkBAAEBVAlmCYqbLub_o5pVUOEwbqhV8kRytgACRBkAAgjh2UlSqev16oISqB4E")
+    except Exception:       # sticker ids are bot specific and may be invalid for your bot
+        sticker = None
     text = await message.reply_text("Yᴏᴜ ᴀʀᴇ ᴠᴇʀʏ ʟᴜᴄᴋʏ 🤞 I ᴀᴍ ᴀʟɪᴠᴇ ❤️\nPʀᴇss /start ᴛᴏ ᴜsᴇ ᴍᴇ!")
     await asyncio.sleep(60)
-    await sticker.delete()
-    await text.delete()
-    await message.delete()
+    for m in (sticker, text, message):
+        try:
+            if m:
+                await m.delete()
+        except Exception:
+            pass
 
 @Client.on_message(filters.command("ping", CMD))
 async def ping(_, message):
@@ -101,7 +107,7 @@ async def calculate_latency():
     latency = (end - start) * 1000
     return f"{latency:.3f} ms"
 
-@Client.on_message(filters.command("system"))
+@Client.on_message(filters.command("system") & filters.user(ADMINS))
 async def send_system_info(client, message):
     system_info = get_system_info()
     latency = await calculate_latency() 
