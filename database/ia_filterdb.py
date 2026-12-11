@@ -140,7 +140,7 @@ async def save_file(media):
 
 
 _SEARCH_CAP = 400           # max matches fetched per DB (keeps big searches fast)
-_SEARCH_CACHE_TTL = 60      # seconds
+_SEARCH_CACHE_TTL = 300     # seconds (repeat searches + next-page clicks never hit MongoDB)
 _search_cache = {}
 
 def _norm_name(name: str) -> str:

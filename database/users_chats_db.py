@@ -22,6 +22,13 @@ class Database:
         self.connection = self.db.connections
         self.daily = self.db.daily_files
         self.autodel = self.db.autodelete
+        self.links = self.db.post_links
+
+    async def save_link(self, key, files):
+        await self.links.insert_one({'_id': key, 'files': files, 'at': datetime.datetime.utcnow()})
+
+    async def get_link(self, key):
+        return await self.links.find_one({'_id': key})
 
     async def add_name(self, filename):
         if await self.movie_updates.find_one({'_id': filename}):
