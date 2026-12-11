@@ -17,14 +17,41 @@ from database.refer import referdb
 from database.users_chats_db import db
 
 
+_PREM_CACHE = {}   # user_id -> (checked_at, bool)
+
 async def _user_is_premium(user_id) -> bool:
-    """Premium check that never raises (used for ad-free results)."""
+    """Premium check that never raises (used for ad-free results). Cached 30s: saves a DB round-trip per search."""
     if not user_id:
         return False
+    hit = _PREM_CACHE.get(user_id)
+    now = time.time()
+    if hit and now - hit[0] < 30:
+        return hit[1]
     try:
-        return await db.has_premium_access(user_id)
+        val = await db.has_premium_access(user_id)
     except Exception:
         return False
+    if len(_PREM_CACHE) > 5000:
+        _PREM_CACHE.clear()
+    _PREM_CACHE[user_id] = (now, val)
+    return val
+
+
+async def _react(message):
+    try:
+        await message.react(emoji=random.choice(REACTIONS), big=True)
+    except Exception:
+        try:
+            await message.react(emoji="⚡️", big=True)
+        except Exception:
+            pass
+
+
+async def _bg_top(user_id, text):
+    try:
+        await mdb.update_top_messages(user_id, text)
+    except Exception as e:
+        logger.error(f"trending update failed: {e}")
 
 
 def _sendall_btn(key, is_prem: bool):
@@ -42,6 +69,7 @@ def _ad_btn(is_prem: bool):
     return [InlineKeyboardButton("🚫 ʀᴇᴍᴏᴠᴇ ᴀᴅs", url=f"https://t.me/{temp.U_NAME}?start=premium")]
 
 import asyncio
+import time
 import re
 import math
 import random
@@ -70,17 +98,8 @@ async def give_filter(client, message):
     if not message.from_user or message.from_user.id in temp.BANNED_USERS:
         return      # anonymous admins crashed this handler; banned users could still search in groups
     if EMOJI_MODE:
-        try:
-            await message.react(emoji=random.choice(REACTIONS), big=True)
-        except Exception:
-            try:
-                await message.react(emoji="⚡️", big=True)
-            except Exception:
-                pass
-    try:
-        await mdb.update_top_messages(message.from_user.id, message.text)
-    except Exception as e:
-        logger.error(f"trending update failed: {e}")
+        asyncio.create_task(_react(message))                      # background: don't delay the search
+    asyncio.create_task(_bg_top(message.from_user.id, message.text))
     if message.chat.id != SUPPORT_CHAT_ID:
         settings = await get_settings(message.chat.id)
         try:
@@ -116,17 +135,11 @@ async def pm_text(bot, message):
     user = message.from_user.first_name
     user_id = message.from_user.id
     if EMOJI_MODE:
-        try:
-            await message.react(emoji=random.choice(REACTIONS), big=True)
-        except Exception:
-            try:
-                await message.react(emoji="⚡️", big=True)
-            except Exception:
-                pass
+        asyncio.create_task(_react(message))
     if content.startswith(("#")):
         return
     try:
-        await mdb.update_top_messages(user_id, content)
+        asyncio.create_task(_bg_top(user_id, content))
         pm_search = await db.pm_search_status(bot_id)
         if pm_search:
             await auto_filter(bot, message)
@@ -1874,10 +1887,12 @@ async def auto_filter(client, msg, spoll=False):
                 keyboard = InlineKeyboardMarkup(
                     [[InlineKeyboardButton(f'🔎 sᴇᴀʀᴄʜɪɴɢ {search}', callback_data="hiding")]]
                 )
-                try:
-                    m = await message.reply_sticker(sticker=stick_id, reply_markup=keyboard)
-                except Exception as e:
-                    logger.exception("reply_sticker failed: %s", e)
+                async def _send_sticker():
+                    try:
+                        return await message.reply_sticker(sticker=stick_id, reply_markup=keyboard)
+                    except Exception as e:
+                        logger.exception("reply_sticker failed: %s", e)
+                sticker_task = asyncio.create_task(_send_sticker())   # runs in parallel with the DB search
 
                 find = search.split(" ")
                 search = ""
@@ -1894,7 +1909,7 @@ async def auto_filter(client, msg, spoll=False):
                 search = search.replace(":", "")
 
                 files, offset, total_results = await get_search_results(message.chat.id, search, offset=0, filter=True)
-
+                m = await sticker_task
                 settings = await get_settings(message.chat.id)
                 if not files:
                     if settings.get("spell_check"):
@@ -2016,7 +2031,6 @@ async def auto_filter(client, msg, spoll=False):
         remaining_seconds = "{:.2f}".format(time_difference.total_seconds())
 
         TEMPLATE = script.IMDB_TEMPLATE_TXT
-        settings = await get_settings(message.chat.id)
         if settings.get('template'):
             TEMPLATE = settings['template']
 

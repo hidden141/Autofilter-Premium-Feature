@@ -29,6 +29,33 @@ logger = logging.getLogger(__name__)
 TIMEZONE = "Asia/Kolkata"
 BATCH_FILES = {}
 
+async def _react(message):
+    try:
+        await message.react(emoji=random.choice(REACTIONS), big=True)
+    except Exception:
+        try:
+            await message.react(emoji="⚡️", big=True)
+        except Exception:
+            pass
+
+
+_BATCH_KEY = re.compile(r"_(BT[A-Za-z0-9]{8})$")
+
+
+async def _load_batch(key):
+    """post-link (/link, /batch) -> list of simple file objects, cached in temp.GETALL"""
+    cached = temp.GETALL.get(key)
+    if cached:
+        return cached
+    doc = await db.get_link(key)
+    if not doc:
+        return None
+    from types import SimpleNamespace
+    files = [SimpleNamespace(**f) for f in doc["files"]]
+    temp.GETALL[key] = files
+    return files
+
+
 def _file_buttons(file_id, is_premium, user_id=None):
     """Buttons under a delivered file.
     🚀 Fast Download / ▶️ Watch is shown ONLY to Premium users (and admins);
@@ -43,17 +70,12 @@ def _file_buttons(file_id, is_premium, user_id=None):
 @Client.on_message(filters.command("start") & filters.incoming)
 async def start(client, message):
     if EMOJI_MODE:
-        try:
-            await message.react(emoji=random.choice(REACTIONS), big=True)
-        except Exception:
-            try:
-                await message.react(emoji="⚡️", big=True)
-            except Exception:
-                pass
+        asyncio.create_task(_react(message))      # never make the user wait for the reaction
     m = message
     # Send All is premium-protected (also blocks hand-made deep links)
     if (SENDALL_PREMIUM_ONLY and len(m.command) == 2
             and m.command[1].startswith(('allfiles', 'sendall'))
+            and not _BATCH_KEY.search(m.command[1])      # /link and /batch links are free for everyone
             and m.from_user.id not in ADMINS
             and not await db.has_premium_access(m.from_user.id)):
         lock = await m.reply_text(
@@ -182,9 +204,6 @@ async def start(client, message):
             gtxt = "ɢᴏᴏᴅ ᴇᴠᴇɴɪɴɢ 🌘"
         else:
             gtxt = "ɢᴏᴏᴅ ɴɪɢʜᴛ 🌑"
-        m=await message.reply_text("⏳")
-        await asyncio.sleep(0.4)
-        await m.delete()        
         await message.reply_photo(
             photo=random.choice(PICS),
             caption=script.START_TXT.format(message.from_user.mention, gtxt, temp.U_NAME, temp.B_NAME),
@@ -216,9 +235,6 @@ async def start(client, message):
             gtxt = "ɢᴏᴏᴅ ᴇᴠᴇɴɪɴɢ 🌘"
         else:
             gtxt = "ɢᴏᴏᴅ ɴɪɢʜᴛ 🌑"
-        m=await message.reply_text("⏳")
-        await asyncio.sleep(0.4)
-        await m.delete()        
         await message.reply_photo(
             photo=random.choice(PICS),
             caption=script.START_TXT.format(message.from_user.mention, gtxt, temp.U_NAME, temp.B_NAME),
@@ -310,6 +326,10 @@ async def start(client, message):
     except:
         _, grp_id, file_id = "", 0, data
 
+    if file_id.startswith("BT") and len(file_id) == 10:
+        if not await _load_batch(file_id):
+            return await message.reply('<b>ɴᴏ ꜱᴜᴄʜ ꜰɪʟᴇ ᴇxɪꜱᴛꜱ / ʟɪɴᴋ ᴇxᴘɪʀᴇᴅ !</b>')
+        data = f"allfiles_{grp_id}_{file_id}"
     # Fetch file details concurrently with user checks
     file_details_task = asyncio.create_task(get_file_details(file_id))
     is_premium = await db.has_premium_access(message.from_user.id)
@@ -456,6 +476,41 @@ async def start(client, message):
 
     # Now, await the file details task
     files_ = await file_details_task
+
+    if _BATCH_KEY.search("_" + file_id) and file_id.startswith("BT"):
+        try:
+            files = await _load_batch(file_id)
+            if not files:
+                return await message.reply('<b>ɴᴏ ꜱᴜᴄʜ ꜰɪʟᴇ ᴇxɪꜱᴛꜱ !</b>')
+            settings = await get_settings(int(grp_id or 0))
+            protect = False if is_premium else settings.get('file_secure', PROTECT_CONTENT)
+            sent = []
+            for f in files:
+                title = clean_filename(f.name) if f.name else ""
+                cap = f.caption or title
+                tmpl = BATCH_FILE_CAPTION
+                if tmpl:
+                    try:
+                        cap = tmpl.format(file_name=title, file_size=get_size(f.size) if f.size else '', file_caption=f.caption or '')
+                    except Exception:
+                        pass
+                try:
+                    sent.append(await client.send_cached_media(
+                        chat_id=message.from_user.id, file_id=f.file_id, caption=cap or None,
+                        protect_content=protect,
+                        reply_markup=InlineKeyboardMarkup(_file_buttons(f.file_id, is_premium, message.from_user.id))))
+                except FloodWait as e:
+                    await asyncio.sleep(e.value)
+                    sent.append(await client.send_cached_media(chat_id=message.from_user.id, file_id=f.file_id, caption=cap or None, protect_content=protect))
+                except Exception as e:
+                    logger.warning(f"batch send failed: {e}")
+            if not sent:
+                return await message.reply('<b>ɴᴏ ꜱᴜᴄʜ ꜰɪʟᴇ ᴇxɪꜱᴛꜱ !</b>')
+            k = await client.send_message(chat_id=message.from_user.id, text=script.DEL_MSG.format(get_time(DELETE_TIME)), parse_mode=enums.ParseMode.HTML)
+            await _schedule_file_delete(client, message.from_user.id, [x.id for x in sent], k, "<b>ʏᴏᴜʀ ꜰɪʟᴇꜱ ᴀʀᴇ ᴅᴇʟᴇᴛᴇᴅ ꜱᴜᴄᴄᴇꜱꜱꜰᴜʟʟʏ !</b>")
+        except Exception as e:
+            logger.exception(e)
+        return
 
     if data.startswith("allfiles"):
         try:
