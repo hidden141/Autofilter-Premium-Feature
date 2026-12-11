@@ -244,8 +244,11 @@ async def groups_broadcast(chat_id, message, is_pin):
     except FloodWait as e:
         await asyncio.sleep(e.value)
         return await groups_broadcast(chat_id, message, is_pin)
+    except (ChannelInvalid, ChannelPrivate, PeerIdInvalid):
+        await db.delete_chat(chat_id)          # bot was removed / group deleted
+        return "Error"
     except Exception as e:
-        await db.delete_chat(chat_id)
+        logging.info(f"group broadcast to {chat_id} failed (kept in DB): {e}")
         return "Error"
 
 async def junk_group(chat_id, message):
@@ -394,7 +397,28 @@ def _get_poster_imdb_sync(query, bulk=False, id=False, file=None):
         'url':f'https://www.imdb.com/title/tt{movieid}'
     }
     
+_POSTER_CACHE = BoundedDict(2000)
+POSTER_TIMEOUT = float(os.environ.get("POSTER_TIMEOUT", "2.5"))   # seconds we are willing to wait for IMDb
+
+
 async def get_poster(query, bulk=False, id=False, file=None):
+    """Cached + time-boxed wrapper: a slow IMDb never delays the search result any more."""
+    if bulk or id:
+        return await _get_poster_raw(query, bulk, id, file)
+    key = str(query).strip().lower()
+    if key in _POSTER_CACHE:
+        return _POSTER_CACHE[key]
+    task = asyncio.ensure_future(_get_poster_raw(query, bulk, id, file))
+    task.add_done_callback(lambda t: (not t.cancelled()) and t.exception() is None and _POSTER_CACHE.__setitem__(key, t.result()))
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), POSTER_TIMEOUT)
+    except asyncio.TimeoutError:
+        return None            # keeps running in background and is cached for the next search
+    except Exception:
+        return None
+
+
+async def _get_poster_raw(query, bulk=False, id=False, file=None):
     """IMDb (Cinemagoer) first; if it fails/finds nothing, fall back to OMDb/TMDB (needs their API keys)."""
     result = None
     try:
