@@ -3,7 +3,6 @@ import logging
 import asyncio
 from datetime import datetime
 from collections import defaultdict
-from urllib.parse import quote_plus
 from plugins.Dreamxfutures.Imdbposter import get_movie_detailsx, fetch_image, get_movie_details
 from database.users_chats_db import db
 from pyrogram import Client, filters, enums
@@ -392,7 +391,15 @@ async def _process_with_lock(bot, filename, caption, media_info, base_name, proc
             "genres": genres,
             "rating": details.get("rating", "N/A"),
             "runtime": format_runtime(details.get("runtime")),
-            "imdb_url": pick_imdb_url(details),
+            # Always prefer a real IMDb link (built from imdb_id if needed); TMDB link only as last fallback
+            "imdb_url": (
+                details.get("imdb_url")
+                or (f"https://www.imdb.com/title/{details['imdb_id']}" if str(details.get("imdb_id") or "").startswith("tt") else None)
+                or (details.get("url") if "imdb.com" in str(details.get("url") or "") else None)
+                or details.get("tmdb_url")
+                or details.get("url")
+                or ""
+            ),
             "year": media_info["year"] or details.get("year"),
             "tag": media_info["tag"],
             "ott_platform": media_info["ott_platform"],
@@ -535,21 +542,6 @@ async def update_movie_message(bot, base_name):
     except Exception as e:
         logger.error(f"Failed to update movie message: {e}")
 
-def pick_imdb_url(details: dict) -> str:
-    """Best IMDb link (https://www.imdb.com/title/ttXXXXXXX/) for a details dict.
-    Order: imdb_id -> imdb_url/url (IMDb only) -> TMDB link."""
-    details = details or {}
-    imdb_id = str(details.get("imdb_id") or "")
-    if re.fullmatch(r"tt\d+", imdb_id):
-        return f"https://www.imdb.com/title/{imdb_id}/"
-    for key in ("imdb_url", "url"):
-        u = str(details.get(key) or "")
-        m = re.search(r"imdb\.com/title/(tt\d+)", u)
-        if m:
-            return f"https://www.imdb.com/title/{m.group(1)}/"
-    return details.get("tmdb_url") or ""
-
-
 def generate_movie_message(movie_doc, base_name):
     all_qualities = set()
     all_languages = set()
@@ -634,9 +626,12 @@ def generate_movie_message(movie_doc, base_name):
         rows.append(f"🎬 ǫᴜᴀʟɪᴛʏ : <b>{quality_str}</b>")
     if has(language_str):
         rows.append(f"🔊 ᴀᴜᴅɪᴏ    : <b>{language_str}</b>")
-    imdb_link = movie_doc.get("imdb_url") or f"https://www.imdb.com/find/?q={quote_plus(base_name)}"
     if has(rating_str):
-        rows.append(f'🌟 ʀᴀᴛɪɴɢ   : <a href="{imdb_link}">{rating_str}</a>')
+        imdb_link = movie_doc.get("imdb_url", "")
+        if has(imdb_link):
+            rows.append(f"🌟 ʀᴀᴛɪɴɢ   : <a href=\"{imdb_link}\"><b>{rating_str}</b></a>")
+        else:
+            rows.append(f"🌟 ʀᴀᴛɪɴɢ   : <b>{rating_str}</b>")
     if epi_block:
         rows.append(epi_block)
 
@@ -648,7 +643,7 @@ def generate_movie_message(movie_doc, base_name):
 
     return script.MOVIE_UPDATE_NOTIFY_TXT.format(
         poster_url=movie_doc.get("poster_url", ""),
-        imdb_url=imdb_link,
+        imdb_url=movie_doc.get("imdb_url", ""),
         filename=base_name.title() if base_name.islower() else base_name,
         tag=primary_tag,
         details=details,
