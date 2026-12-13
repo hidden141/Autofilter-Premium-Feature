@@ -230,7 +230,7 @@ Mᴇꜱꜱᴀɢᴇ : <b>{}</b>"""
 ✨ <b>ᴛɪᴛʟᴇ :</b> <code>{filename}</code>
 ━━┈┉•✦•┉┈━━
 {details}
-🔍 <b>Sᴇᴀʀᴄʜ 'ɴ</b> {search_link} 🔍
+🔍 <b>Sᴇᴀʀᴄʜ →</b> {search_link} 🔍
 """
 
 
